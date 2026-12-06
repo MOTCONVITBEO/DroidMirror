@@ -1,0 +1,72 @@
+name: Build DroidMirror (macOS Intel)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools and runtime dependencies via Intel Homebrew
+        run: |
+          /usr/local/bin/brew update
+          /usr/local/bin/brew install xcodegen scrcpy android-platform-tools dylibbundler
+
+      - name: Generate Xcode project with XcodeGen
+        run: |
+          /usr/local/bin/xcodegen generate
+
+      - name: Build DroidMirror (Release x86_64)
+        run: |
+          xcodebuild \
+            -project DroidMirror.xcodeproj \
+            -scheme DroidMirror \
+            -configuration Release \
+            -arch x86_64 \
+            ARCHS=x86_64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            -derivedDataPath build \
+            clean build
+
+      - name: Bundle adb, scrcpy, scrcpy-server and dylibs
+        run: |
+          APP_PATH="build/Build/Products/Release/DroidMirror.app"
+          BIN_DIR="$APP_PATH/Contents/Resources/bin"
+          SCRCPY_PREFIX=$(/usr/local/bin/brew --prefix scrcpy)
+
+          mkdir -p "$BIN_DIR"
+          cp -L /usr/local/bin/adb "$BIN_DIR/adb"
+          cp -L /usr/local/bin/scrcpy "$BIN_DIR/scrcpy"
+          cp -L "$SCRCPY_PREFIX/share/scrcpy/scrcpy-server" "$BIN_DIR/scrcpy-server"
+
+          chmod +x "$BIN_DIR/adb" "$BIN_DIR/scrcpy"
+
+          /usr/local/bin/dylibbundler -od -b \
+            -x "$BIN_DIR/scrcpy" \
+            -d "$BIN_DIR/libs/" \
+            -p "@executable_path/libs/"
+
+          codesign --force --deep --sign - "$APP_PATH"
+
+      - name: Package DroidMirror-macOS-Intel.zip
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            "build/Build/Products/Release/DroidMirror.app" \
+            "DroidMirror-macOS-Intel.zip"
+
+      - name: Upload DroidMirror artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DroidMirror-macOS-Intel
+          path: DroidMirror-macOS-Intel.zip
+          if-no-files-found: error

@@ -1,0 +1,11 @@
+# Xcode generated files
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+build/
+DerivedData/
+
+# macOS & archives
+.DS_Store
+*.zip
+*.app
