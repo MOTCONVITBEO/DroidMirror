@@ -1,56 +1,274 @@
 import Foundation
 import Combine
 
-enum ScrcpyBitrate: String, CaseIterable, Identifiable {
-    case low = "4M"
-    case medium = "8M"
-    case high = "16M"
+// MARK: - Mirror Mode Options
 
-    var id: String { rawValue }
-}
-
-enum ScrcpyResolution: String, CaseIterable, Identifiable {
+enum MirrorMaxSize: String, CaseIterable, Identifiable {
     case original = "Nguyên bản"
-    case hd1280 = "1280px"
+    case px1920 = "1920px"
+    case px1280 = "1280px"
+    case px1024 = "1024px"
 
     var id: String { rawValue }
 
-    var maxSizeArgument: String? {
+    var cliValue: String? {
         switch self {
-        case .original:
-            return nil
-        case .hd1280:
-            return "1280"
+        case .original: return nil
+        case .px1920: return "1920"
+        case .px1280: return "1280"
+        case .px1024: return "1024"
         }
     }
 }
 
-struct ScrcpyOptions: Equatable {
+enum MirrorBitrate: String, CaseIterable, Identifiable {
+    case mbps4 = "4 Mbps"
+    case mbps8 = "8 Mbps"
+    case mbps16 = "16 Mbps"
+    case mbps32 = "32 Mbps"
+
+    var id: String { rawValue }
+
+    var cliValue: String {
+        switch self {
+        case .mbps4: return "4M"
+        case .mbps8: return "8M"
+        case .mbps16: return "16M"
+        case .mbps32: return "32M"
+        }
+    }
+}
+
+enum MirrorMaxFPS: String, CaseIterable, Identifiable {
+    case unlimited = "Không giới hạn"
+    case fps30 = "30 FPS"
+    case fps60 = "60 FPS"
+    case fps120 = "120 FPS"
+
+    var id: String { rawValue }
+
+    var cliValue: String? {
+        switch self {
+        case .unlimited: return nil
+        case .fps30: return "30"
+        case .fps60: return "60"
+        case .fps120: return "120"
+        }
+    }
+}
+
+enum MirrorOrientation: String, CaseIterable, Identifiable {
+    case auto = "Tự động"
+    case portrait = "Dọc 0°"
+    case landscape = "Ngang 90°"
+
+    var id: String { rawValue }
+
+    var cliValue: String? {
+        switch self {
+        case .auto: return nil
+        case .portrait: return "0"
+        case .landscape: return "90"
+        }
+    }
+}
+
+enum MirrorAudioSource: String, CaseIterable, Identifiable {
+    case output = "Hệ thống (output)"
+    case mic = "Micro (mic)"
+
+    var id: String { rawValue }
+
+    var cliValue: String {
+        switch self {
+        case .output: return "output"
+        case .mic: return "mic"
+        }
+    }
+}
+
+struct MirrorOptions: Equatable {
+    var maxSize: MirrorMaxSize = .px1280
+    var bitrate: MirrorBitrate = .mbps8
+    var maxFPS: MirrorMaxFPS = .fps60
+    var orientation: MirrorOrientation = .auto
+
     var turnScreenOff: Bool = false
     var stayAwake: Bool = true
-    var resolution: ScrcpyResolution = .hd1280
-    var enableAudio: Bool = true
-    var bitrate: ScrcpyBitrate = .medium
+    var keyboardUHID: Bool = true
+    var showTouches: Bool = false
+    var alwaysOnTop: Bool = false
+    var windowBorderless: Bool = false
 
-    func buildArguments(for target: String) -> [String] {
+    var enableAudio: Bool = true
+    var audioSource: MirrorAudioSource = .output
+    var recordToDesktop: Bool = false
+}
+
+// MARK: - Camera Mode Options
+
+enum CameraFacing: String, CaseIterable, Identifiable {
+    case back = "Camera sau (back)"
+    case front = "Camera trước (front)"
+
+    var id: String { rawValue }
+
+    var cliValue: String {
+        switch self {
+        case .back: return "back"
+        case .front: return "front"
+        }
+    }
+}
+
+enum CameraSize: String, CaseIterable, Identifiable {
+    case hd720 = "1280x720"
+    case fhd1080 = "1920x1080"
+    case uhd4k = "3840x2160"
+
+    var id: String { rawValue }
+}
+
+enum CameraFPS: String, CaseIterable, Identifiable {
+    case fps30 = "30 FPS"
+    case fps60 = "60 FPS"
+
+    var id: String { rawValue }
+
+    var cliValue: String {
+        switch self {
+        case .fps30: return "30"
+        case .fps60: return "60"
+        }
+    }
+}
+
+struct CameraOptions: Equatable {
+    var facing: CameraFacing = .back
+    var size: CameraSize = .fhd1080
+    var fps: CameraFPS = .fps30
+    var includeMic: Bool = false
+}
+
+// MARK: - Virtual Display Options
+
+enum VirtualDisplaySize: String, CaseIterable, Identifiable {
+    case landscape720 = "1280x720"
+    case landscape1080 = "1920x1080"
+    case portrait1080 = "1080x2400"
+
+    var id: String { rawValue }
+}
+
+struct VirtualDisplayOptions: Equatable {
+    var displaySize: VirtualDisplaySize = .landscape1280Fallback
+    var packageName: String = ""
+
+    static var landscape1280Fallback: VirtualDisplaySize { .landscape720 }
+}
+
+// MARK: - Unified Launch Config
+
+enum ScrcpyModeConfig: Equatable {
+    case mirror(MirrorOptions)
+    case camera(CameraOptions)
+    case virtualDisplay(VirtualDisplayOptions)
+}
+
+struct ScrcpyLaunchConfig: Equatable {
+    let target: String
+    let mode: ScrcpyModeConfig
+
+    var sessionTitle: String {
+        switch mode {
+        case .mirror:
+            return "Mirror (\(target))"
+        case .camera(let cam):
+            return "Camera \(cam.facing.cliValue) (\(target))"
+        case .virtualDisplay(let vd):
+            let appLabel = vd.packageName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return appLabel.isEmpty ? "Màn hình ảo (\(target))" : "App: \(appLabel)"
+        }
+    }
+
+    func buildArguments() -> [String] {
         var args = ["-s", target]
 
-        if turnScreenOff {
-            args.append("--turn-screen-off")
+        switch mode {
+        case .mirror(let opt):
+            if let maxSize = opt.maxSize.cliValue {
+                args.append(contentsOf: ["--max-size", maxSize])
+            }
+            args.append(contentsOf: ["--video-bit-rate", opt.bitrate.cliValue])
+            if let maxFPS = opt.maxFPS.cliValue {
+                args.append(contentsOf: ["--max-fps", maxFPS])
+            }
+            if let orientation = opt.orientation.cliValue {
+                args.append("--orientation=\(orientation)")
+            }
+            if opt.turnScreenOff {
+                args.append("--turn-screen-off")
+            }
+            if opt.stayAwake {
+                args.append("--stay-awake")
+            }
+            if opt.keyboardUHID {
+                args.append("--keyboard=uhid")
+            }
+            if opt.showTouches {
+                args.append("--show-touches")
+            }
+            if opt.alwaysOnTop {
+                args.append("--always-on-top")
+            }
+            if opt.windowBorderless {
+                args.append("--window-borderless")
+            }
+            if opt.enableAudio {
+                args.append("--audio-source=\(opt.audioSource.cliValue)")
+            } else {
+                args.append("--no-audio")
+            }
+            if opt.recordToDesktop {
+                let formatter = DateFormatter()
+                formatter.dateFormat = "yyyyMMdd_HHmmss"
+                let stamp = formatter.string(from: Date())
+                let desktopURL = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Desktop")
+                    .appendingPathComponent("DroidMirror_\(stamp).mp4")
+                args.append("--record=\(desktopURL.path)")
+            }
+
+        case .camera(let cam):
+            args.append("--video-source=camera")
+            args.append("--camera-facing=\(cam.facing.cliValue)")
+            args.append("--camera-size=\(cam.size.rawValue)")
+            args.append("--camera-fps=\(cam.fps.cliValue)")
+            if cam.includeMic {
+                args.append("--audio-source=mic")
+            } else {
+                args.append("--no-audio")
+            }
+
+        case .virtualDisplay(let vd):
+            args.append("--new-display=\(vd.displaySize.rawValue)")
+            let trimmedPkg = vd.packageName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedPkg.isEmpty {
+                args.append("--start-app=\(trimmedPkg)")
+            }
         }
-        if stayAwake {
-            args.append("--stay-awake")
-        }
-        if let maxSize = resolution.maxSizeArgument {
-            args.append(contentsOf: ["--max-size", maxSize])
-        }
-        if !enableAudio {
-            args.append("--no-audio")
-        }
-        args.append(contentsOf: ["--video-bit-rate", bitrate.rawValue])
 
         return args
     }
+}
+
+// MARK: - Session & Log Models
+
+struct ActiveScrcpySession: Identifiable, Equatable {
+    let id: UUID
+    let target: String
+    let title: String
+    let startedAt: Date
 }
 
 struct LogEntry: Identifiable, Equatable {
@@ -61,16 +279,25 @@ struct LogEntry: Identifiable, Equatable {
     let isError: Bool
 }
 
+// MARK: - Runner
+
 final class ScrcpyRunner: ObservableObject {
     @Published private(set) var logs: [LogEntry] = []
     @Published private(set) var isPairing: Bool = false
     @Published private(set) var isConnecting: Bool = false
-    @Published private(set) var isRunningScrcpy: Bool = false
-    @Published private(set) var activeMirrorTarget: String?
+    @Published private(set) var isFetchingPackages: Bool = false
+    @Published private(set) var isTransferringFile: Bool = false
+
+    @Published private(set) var activeSessions: [ActiveScrcpySession] = []
     @Published private(set) var connectedTargets: [String] = []
     @Published private(set) var pairedServiceNames: Set<String> = []
+    @Published private(set) var installedPackages: [String] = []
 
-    private var scrcpyProcess: Process?
+    var isRunningScrcpy: Bool {
+        !activeSessions.isEmpty
+    }
+
+    private var runningProcesses: [UUID: Process] = [:]
     private let processQueue = DispatchQueue(label: "com.droidmirror.process", qos: .userInitiated)
     private lazy var timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -88,8 +315,8 @@ final class ScrcpyRunner: ObservableObject {
             for line in lines where !line.trimmingCharacters(in: .whitespaces).isEmpty {
                 self.logs.append(LogEntry(timestamp: timestamp, source: source, message: line, isError: isError))
             }
-            if self.logs.count > 500 {
-                self.logs.removeFirst(self.logs.count - 500)
+            if self.logs.count > 600 {
+                self.logs.removeFirst(self.logs.count - 600)
             }
         }
     }
@@ -106,6 +333,8 @@ final class ScrcpyRunner: ObservableObject {
         }
     }
 
+    // MARK: - ADB Pairing & Connecting
+
     func pairDevice(ip: String, port: Int, pin: String, serviceName: String) {
         let target = "\(ip):\(port)"
 
@@ -113,9 +342,8 @@ final class ScrcpyRunner: ObservableObject {
             return
         }
 
-        let adbResolution = BinaryLocator.locateADB()
-        guard let adbURL = adbResolution.url else {
-            appendLog(source: "ADB", message: "Không tìm thấy binary adb. Vui lòng kiểm tra cài đặt.", isError: true)
+        guard let adbURL = BinaryLocator.locateADB().url else {
+            appendLog(source: "ADB", message: "Không tìm thấy binary adb.", isError: true)
             return
         }
 
@@ -124,7 +352,7 @@ final class ScrcpyRunner: ObservableObject {
             self.pairedServiceNames.insert(serviceName)
         }
 
-        appendLog(source: "ADB", message: "Phát hiện thiết bị ghép đôi \(serviceName) tại \(target). Đang chạy adb pair...")
+        appendLog(source: "ADB", message: "Phát hiện \(serviceName) tại \(target). Đang ghép đôi...")
 
         runOneShotProcess(
             executableURL: adbURL,
@@ -144,10 +372,9 @@ final class ScrcpyRunner: ObservableObject {
         }
     }
 
-    func connectDevice(ip: String, port: Int, autoStartScrcpyWith options: ScrcpyOptions? = nil) {
+    func connectDevice(ip: String, port: Int, thenLaunch configBuilder: ((String) -> ScrcpyLaunchConfig)? = nil) {
         let target = "\(ip):\(port)"
-        let adbResolution = BinaryLocator.locateADB()
-        guard let adbURL = adbResolution.url else {
+        guard let adbURL = BinaryLocator.locateADB().url else {
             appendLog(source: "ADB", message: "Không tìm thấy binary adb.", isError: true)
             return
         }
@@ -170,15 +397,14 @@ final class ScrcpyRunner: ObservableObject {
             self.refreshADBDevices()
             let lower = output.lowercased()
             if exitCode == 0 && (lower.contains("connected to") || lower.contains("already connected")),
-               let options = options {
-                self.startScrcpy(target: target, options: options)
+               let builder = configBuilder {
+                self.startSession(config: builder(target))
             }
         }
     }
 
     func refreshADBDevices() {
-        let adbResolution = BinaryLocator.locateADB()
-        guard let adbURL = adbResolution.url else { return }
+        guard let adbURL = BinaryLocator.locateADB().url else { return }
 
         runOneShotProcess(
             executableURL: adbURL,
@@ -201,19 +427,109 @@ final class ScrcpyRunner: ObservableObject {
         }
     }
 
-    func startScrcpy(target: String, options: ScrcpyOptions) {
-        if isRunningScrcpy {
-            stopScrcpy()
+    // MARK: - Installed Packages (pm list packages -3)
+
+    func fetchInstalledPackages(target: String) {
+        guard let adbURL = BinaryLocator.locateADB().url else {
+            appendLog(source: "ADB", message: "Không tìm thấy binary adb.", isError: true)
+            return
         }
 
-        let scrcpyResolution = BinaryLocator.locateScrcpy()
-        guard let scrcpyURL = scrcpyResolution.url else {
+        DispatchQueue.main.async {
+            self.isFetchingPackages = true
+        }
+        appendLog(source: "ADB", message: "Đang lấy danh sách ứng dụng bên thứ 3 trên \(target)...")
+
+        runOneShotProcess(
+            executableURL: adbURL,
+            arguments: ["-s", target, "shell", "pm", "list", "packages", "-3"],
+            source: "ADB Packages",
+            logOutput: false
+        ) { [weak self] exitCode, output in
+            guard let self = self else { return }
+            let packages = output
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { $0.hasPrefix("package:") }
+                .map { String($0.dropFirst("package:".count)) }
+                .sorted()
+
+            DispatchQueue.main.async {
+                self.isFetchingPackages = false
+                if exitCode == 0 {
+                    self.installedPackages = packages
+                }
+            }
+
+            if exitCode == 0 {
+                self.appendLog(source: "ADB", message: "Đã tải \(packages.count) ứng dụng từ \(target).")
+            } else {
+                self.appendLog(source: "ADB", message: "Không thể lấy danh sách app: \(output)", isError: true)
+            }
+        }
+    }
+
+    // MARK: - Drag & Drop APK Install / File Push
+
+    func handleDroppedFiles(_ urls: [URL], target: String) {
+        guard !urls.isEmpty else { return }
+        guard let adbURL = BinaryLocator.locateADB().url else {
+            appendLog(source: "ADB", message: "Không tìm thấy binary adb.", isError: true)
+            return
+        }
+
+        DispatchQueue.main.async {
+            self.isTransferringFile = true
+        }
+
+        let group = DispatchGroup()
+        for url in urls {
+            group.enter()
+            let ext = url.pathExtension.lowercased()
+            if ext == "apk" {
+                appendLog(source: "APK Install", message: "Đang cài đặt \(url.lastPathComponent) lên \(target)...")
+                runOneShotProcess(
+                    executableURL: adbURL,
+                    arguments: ["-s", target, "install", "-r", url.path],
+                    source: "ADB Install"
+                ) { _, _ in
+                    group.leave()
+                }
+            } else {
+                appendLog(source: "File Push", message: "Đang gửi \(url.lastPathComponent) vào /sdcard/Download/...")
+                runOneShotProcess(
+                    executableURL: adbURL,
+                    arguments: ["-s", target, "push", url.path, "/sdcard/Download/"],
+                    source: "ADB Push"
+                ) { _, _ in
+                    group.leave()
+                }
+            }
+        }
+
+        group.notify(queue: .main) { [weak self] in
+            self?.isTransferringFile = false
+        }
+    }
+
+    // MARK: - Scrcpy Multi-Session Management
+
+    func startSession(config: ScrcpyLaunchConfig) {
+        guard let scrcpyURL = BinaryLocator.locateScrcpy().url else {
             appendLog(source: "scrcpy", message: "Không tìm thấy binary scrcpy.", isError: true)
             return
         }
 
-        let arguments = options.buildArguments(for: target)
-        appendLog(source: "scrcpy", message: "Khởi chạy: scrcpy \(arguments.joined(separator: " "))")
+        let sessionID = UUID()
+        let arguments = config.buildArguments()
+        let session = ActiveScrcpySession(
+            id: sessionID,
+            target: config.target,
+            title: config.sessionTitle,
+            startedAt: Date()
+        )
+
+        appendLog(source: "scrcpy", message: "Khởi chạy [\(session.title)]: scrcpy \(arguments.joined(separator: " "))")
 
         processQueue.async { [weak self] in
             guard let self = self else { return }
@@ -252,39 +568,60 @@ final class ScrcpyRunner: ObservableObject {
                 stdoutPipe.fileHandleForReading.readabilityHandler = nil
                 stderrPipe.fileHandleForReading.readabilityHandler = nil
                 DispatchQueue.main.async {
-                    self?.scrcpyProcess = nil
-                    self?.isRunningScrcpy = false
-                    self?.activeMirrorTarget = nil
+                    self?.runningProcesses.removeValue(forKey: sessionID)
+                    self?.activeSessions.removeAll { $0.id == sessionID }
                 }
-                self?.appendLog(source: "scrcpy", message: "Phiên scrcpy đã kết thúc (mã thoát: \(proc.terminationStatus)).")
+                self?.appendLog(
+                    source: "scrcpy",
+                    message: "Phiên [\(session.title)] đã kết thúc (mã thoát: \(proc.terminationStatus))."
+                )
             }
 
             do {
                 try process.run()
                 DispatchQueue.main.async {
-                    self.scrcpyProcess = process
-                    self.isRunningScrcpy = true
-                    self.activeMirrorTarget = target
+                    self.runningProcesses[sessionID] = process
+                    self.activeSessions.append(session)
                 }
             } catch {
                 stdoutPipe.fileHandleForReading.readabilityHandler = nil
                 stderrPipe.fileHandleForReading.readabilityHandler = nil
-                self.appendLog(source: "scrcpy", message: "Không thể khởi chạy scrcpy: \(error.localizedDescription)", isError: true)
+                self.appendLog(
+                    source: "scrcpy",
+                    message: "Không thể khởi chạy scrcpy: \(error.localizedDescription)",
+                    isError: true
+                )
             }
         }
     }
 
-    func stopScrcpy() {
-        guard let process = scrcpyProcess, process.isRunning else {
+    func stopSession(id: UUID) {
+        guard let process = runningProcesses[id], process.isRunning else {
             DispatchQueue.main.async {
-                self.isRunningScrcpy = false
-                self.activeMirrorTarget = nil
+                self.runningProcesses.removeValue(forKey: id)
+                self.activeSessions.removeAll { $0.id == id }
             }
             return
         }
         appendLog(source: "scrcpy", message: "Đang dừng phiên scrcpy...")
         process.terminate()
     }
+
+    func stopAllSessions() {
+        let processes = Array(runningProcesses.values)
+        guard !processes.isEmpty else {
+            DispatchQueue.main.async {
+                self.activeSessions.removeAll()
+            }
+            return
+        }
+        appendLog(source: "scrcpy", message: "Đang dừng tất cả \(processes.count) phiên scrcpy...")
+        for process in processes where process.isRunning {
+            process.terminate()
+        }
+    }
+
+    // MARK: - One-Shot Process Helper
 
     private func runOneShotProcess(
         executableURL: URL,
@@ -358,7 +695,11 @@ final class ScrcpyRunner: ObservableObject {
             } catch {
                 stdoutPipe.fileHandleForReading.readabilityHandler = nil
                 stderrPipe.fileHandleForReading.readabilityHandler = nil
-                self?.appendLog(source: source, message: "Lỗi thực thi \(executableURL.lastPathComponent): \(error.localizedDescription)", isError: true)
+                self?.appendLog(
+                    source: source,
+                    message: "Lỗi thực thi \(executableURL.lastPathComponent): \(error.localizedDescription)",
+                    isError: true
+                )
                 completion(-1, error.localizedDescription)
             }
         }

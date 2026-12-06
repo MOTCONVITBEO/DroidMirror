@@ -5,7 +5,7 @@ struct DroidMirrorApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .frame(minWidth: 920, minHeight: 660)
+                .frame(minWidth: 960, minHeight: 700)
         }
         .windowStyle(.titleBar)
     }

@@ -5,32 +5,74 @@ struct ContentView: View {
     @StateObject private var mdnsBrowser = ADBMDNSBrowser()
     @StateObject private var scrcpyRunner = ScrcpyRunner()
 
+    @State private var selectedTarget: String? = nil
     @State private var serviceName: String = ContentView.generateServiceName()
     @State private var pairingPIN: String = ContentView.generatePIN()
-    @State private var options = ScrcpyOptions()
 
+    @State private var mirrorOptions = MirrorOptions()
+    @State private var cameraOptions = CameraOptions()
+    @State private var virtualDisplayOptions = VirtualDisplayOptions()
+
+    @State private var isLogExpanded: Bool = true
     @State private var adbResolution = BinaryLocator.locateADB()
     @State private var scrcpyResolution = BinaryLocator.locateScrcpy()
 
     var body: some View {
         VStack(spacing: 0) {
-            headerBar
+            topStatusBar
+            Divider()
+            deviceAndSessionBar
             Divider()
 
-            HStack(alignment: .top, spacing: 16) {
-                qrPairingSection
-                    .frame(width: 320)
+            TabView {
+                MirrorTabView(
+                    options: $mirrorOptions,
+                    selectedTarget: selectedTarget
+                ) { opt in
+                    launchScrcpy(mode: .mirror(opt))
+                }
+                .tabItem {
+                    Label("Chiếu màn hình", systemImage: "iphone")
+                }
 
-                Divider()
+                CameraTabView(
+                    options: $cameraOptions,
+                    selectedTarget: selectedTarget
+                ) { cam in
+                    launchScrcpy(mode: .camera(cam))
+                }
+                .tabItem {
+                    Label("Webcam", systemImage: "video")
+                }
 
-                devicesAndOptionsSection
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VirtualDisplayTabView(
+                    options: $virtualDisplayOptions,
+                    scrcpyRunner: scrcpyRunner,
+                    selectedTarget: selectedTarget
+                ) { vd in
+                    launchScrcpy(mode: .virtualDisplay(vd))
+                }
+                .tabItem {
+                    Label("Màn hình ảo", systemImage: "macwindow.on.rectangle")
+                }
+
+                PairingAndTransferTabView(
+                    serviceName: serviceName,
+                    pairingPIN: pairingPIN,
+                    pairingDevices: mdnsBrowser.pairingDevices,
+                    selectedTarget: selectedTarget,
+                    scrcpyRunner: scrcpyRunner,
+                    onRegenerateQR: regeneratePairingCredentials
+                )
+                .tabItem {
+                    Label("Ghép đôi & File", systemImage: "qrcode")
+                }
             }
-            .padding(16)
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider()
-            liveLogSection
-                .frame(height: 190)
+            collapsibleLogSection
         }
         .onAppear {
             adbResolution = BinaryLocator.locateADB()
@@ -40,16 +82,29 @@ struct ContentView: View {
         }
         .onDisappear {
             mdnsBrowser.stopScanning()
-            scrcpyRunner.stopScrcpy()
+            scrcpyRunner.stopAllSessions()
         }
         .onChange(of: mdnsBrowser.pairingDevices) { devices in
-            handleDiscoveredPairingDevices(devices)
+            for device in devices {
+                scrcpyRunner.pairDevice(
+                    ip: device.ipAddress,
+                    port: device.port,
+                    pin: pairingPIN,
+                    serviceName: device.serviceName
+                )
+            }
+        }
+        .onChange(of: mdnsBrowser.connectDevices) { _ in
+            ensureValidSelectedTarget()
+        }
+        .onChange(of: scrcpyRunner.connectedTargets) { _ in
+            ensureValidSelectedTarget()
         }
     }
 
-    // MARK: - Header
+    // MARK: - Top Status Bar
 
-    private var headerBar: some View {
+    private var topStatusBar: some View {
         HStack(spacing: 12) {
             Image(systemName: "iphone.radiowaves.left.and.right")
                 .font(.title2)
@@ -97,326 +152,154 @@ struct ContentView: View {
         .cornerRadius(6)
     }
 
-    // MARK: - QR Pairing Section
+    // MARK: - Device & Active Sessions Bar
 
-    private var qrPairingSection: some View {
-        GroupBox {
-            VStack(spacing: 14) {
-                HStack {
-                    Label("Ghép đôi nhanh (QR)", systemImage: "qrcode")
-                        .font(.headline)
-                    Spacer()
-                    if scrcpyRunner.isPairing {
-                        ProgressView()
-                            .scaleEffect(0.6)
-                    }
-                }
-
-                Text("Trên Android: Cài đặt → Tùy chọn nhà phát triển → Gỡ lỗi không dây → Ghép đôi thiết bị bằng mã QR.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-
-                if let qrImage = QRCodeGenerator.generate(serviceName: serviceName, password: pairingPIN, size: 220) {
-                    Image(nsImage: qrImage)
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 200, height: 200)
-                        .padding(10)
-                        .background(Color.white)
-                        .cornerRadius(10)
-                        .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 2)
-                } else {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(Color.gray.opacity(0.15))
-                        .frame(width: 200, height: 200)
-                        .overlay(Text("Không tạo được QR").font(.caption))
-                }
-
-                VStack(spacing: 6) {
-                    HStack {
-                        Text("Service:")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Text(serviceName)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
-
-                    HStack {
-                        Text("Mã PIN:")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Text(pairingPIN)
-                            .font(.system(.body, design: .monospaced).bold())
-                            .textSelection(.enabled)
-                    }
-                }
-                .padding(10)
-                .background(Color(NSColor.controlBackgroundColor))
-                .cornerRadius(8)
-
-                if !mdnsBrowser.pairingDevices.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Đang thấy thiết bị ghép đôi:")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                        ForEach(mdnsBrowser.pairingDevices) { device in
-                            Text("• \(device.serviceName) (\(device.addressString))")
-                                .font(.caption2)
-                                .foregroundColor(.accentColor)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                Button {
-                    regeneratePairingCredentials()
-                } label: {
-                    Label("Tạo mã QR mới", systemImage: "arrow.triangle.2.circlepath")
-                        .frame(maxWidth: .infinity)
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(8)
-        }
-    }
-
-    // MARK: - Devices & Scrcpy Options
-
-    private var devicesAndOptionsSection: some View {
-        VStack(spacing: 14) {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Label("Thiết bị Wi-Fi sẵn sàng", systemImage: "wifi")
-                            .font(.headline)
-                        Spacer()
-                        if scrcpyRunner.isConnecting {
-                            ProgressView()
-                                .scaleEffect(0.6)
-                        }
-                        if scrcpyRunner.isRunningScrcpy {
-                            Button {
-                                scrcpyRunner.stopScrcpy()
-                            } label: {
-                                Label("Dừng chiếu", systemImage: "stop.circle.fill")
-                            }
-                            .tint(.red)
-                        }
-                    }
-
-                    if mdnsBrowser.connectDevices.isEmpty && scrcpyRunner.connectedTargets.isEmpty {
-                        VStack(spacing: 6) {
-                            Text("Chưa tìm thấy thiết bị nào qua mDNS (_adb-tls-connect._tcp).")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                            Text("Hãy bật \"Gỡ lỗi không dây\" (Wireless Debugging) trên điện thoại Android cùng mạng Wi-Fi.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 90)
-                    } else {
-                        ScrollView {
-                            VStack(spacing: 8) {
-                                ForEach(mdnsBrowser.connectDevices) { device in
-                                    discoveredDeviceRow(device)
-                                }
-
-                                ForEach(scrcpyRunner.connectedTargets, id: \.self) { target in
-                                    if !mdnsBrowser.connectDevices.contains(where: { $0.addressString == target }) {
-                                        connectedTargetRow(target)
-                                    }
-                                }
-                            }
-                        }
-                        .frame(minHeight: 90, maxHeight: 150)
-                    }
-                }
-                .padding(8)
-            }
-
-            GroupBox {
-                VStack(alignment: .leading, spacing: 12) {
-                    Label("Cấu hình scrcpy", systemImage: "slider.horizontal.3")
-                        .font(.headline)
-
-                    HStack(alignment: .top, spacing: 24) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Toggle("Tắt màn hình điện thoại (--turn-screen-off)", isOn: $options.turnScreenOff)
-                            Toggle("Giữ điện thoại luôn thức (--stay-awake)", isOn: $options.stayAwake)
-                            Toggle("Truyền âm thanh (tắt để thêm --no-audio)", isOn: $options.enableAudio)
-                        }
-
-                        Spacer()
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Độ phân giải tối đa")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                Picker("", selection: $options.resolution) {
-                                    ForEach(ScrcpyResolution.allCases) { res in
-                                        Text(res.rawValue).tag(res)
-                                    }
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.segmented)
-                                .frame(width: 210)
-                            }
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Bitrate video")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                Picker("", selection: $options.bitrate) {
-                                    ForEach(ScrcpyBitrate.allCases) { rate in
-                                        Text(rate.rawValue).tag(rate)
-                                    }
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.segmented)
-                                .frame(width: 210)
-                            }
-                        }
-                    }
-                }
-                .padding(8)
-            }
-        }
-    }
-
-    private func discoveredDeviceRow(_ device: DiscoveredADBDevice) -> some View {
-        let isAlreadyConnected = scrcpyRunner.connectedTargets.contains(device.addressString)
-        let isMirroringThis = scrcpyRunner.isRunningScrcpy && scrcpyRunner.activeMirrorTarget == device.addressString
-
-        return HStack(spacing: 10) {
-            Image(systemName: "smartphone")
-                .foregroundColor(isAlreadyConnected ? .green : .accentColor)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(device.serviceName)
-                    .font(.subheadline.weight(.medium))
-                Text(device.addressString)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundColor(.secondary)
-            }
-
-            Spacer()
-
-            if isMirroringThis {
-                Button("Đang chiếu • Dừng") {
-                    scrcpyRunner.stopScrcpy()
-                }
-                .tint(.red)
-            } else {
-                Button("Kết nối") {
-                    scrcpyRunner.connectDevice(ip: device.ipAddress, port: device.port)
-                }
-
-                Button("Kết nối & Chiếu") {
-                    scrcpyRunner.connectDevice(
-                        ip: device.ipAddress,
-                        port: device.port,
-                        autoStartScrcpyWith: options
-                    )
-                }
-                .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(8)
-        .background(Color(NSColor.controlBackgroundColor))
-        .cornerRadius(8)
-    }
-
-    private func connectedTargetRow(_ target: String) -> some View {
-        let isMirroringThis = scrcpyRunner.isRunningScrcpy && scrcpyRunner.activeMirrorTarget == target
-
-        return HStack(spacing: 10) {
-            Image(systemName: "cable.connector")
-                .foregroundColor(.green)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Thiết bị ADB đã kết nối")
-                    .font(.subheadline.weight(.medium))
-                Text(target)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundColor(.secondary)
-            }
-
-            Spacer()
-
-            if isMirroringThis {
-                Button("Đang chiếu • Dừng") {
-                    scrcpyRunner.stopScrcpy()
-                }
-                .tint(.red)
-            } else {
-                Button("Chiếu màn hình") {
-                    scrcpyRunner.startScrcpy(target: target, options: options)
-                }
-            }
-        }
-        .padding(8)
-        .background(Color(NSColor.controlBackgroundColor))
-        .cornerRadius(8)
-    }
-
-    // MARK: - Live Log Section
-
-    private var liveLogSection: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Label("Nhật ký trực tiếp (ADB & scrcpy)", systemImage: "terminal")
+    private var deviceAndSessionBar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(selectedTarget != nil ? Color.green : Color.orange)
+                    .frame(width: 8, height: 8)
+                Text("Thiết bị:")
                     .font(.caption.bold())
+
+                if availableTargets.isEmpty {
+                    Text("Chưa có thiết bị (hãy bật Wireless Debugging hoặc cắm USB)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    Picker("", selection: $selectedTarget) {
+                        ForEach(availableTargets, id: \.self) { target in
+                            Text(displayLabel(for: target)).tag(Optional(target))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 320)
+
+                    if let target = selectedTarget,
+                       !scrcpyRunner.connectedTargets.contains(target),
+                       let mdnsDev = mdnsBrowser.connectDevices.first(where: { $0.addressString == target }) {
+                        Button("Kết nối ADB") {
+                            scrcpyRunner.connectDevice(ip: mdnsDev.ipAddress, port: mdnsDev.port)
+                        }
+                        .font(.caption)
+                    }
+                }
+            }
+
+            Spacer()
+
+            if scrcpyRunner.isRunningScrcpy {
+                HStack(spacing: 8) {
+                    Text("Đang chạy \(scrcpyRunner.activeSessions.count) phiên")
+                        .font(.caption)
+                        .foregroundColor(.green)
+
+                    Button {
+                        scrcpyRunner.stopAllSessions()
+                    } label: {
+                        Label("Dừng tất cả phiên đang chạy", systemImage: "stop.circle.fill")
+                    }
+                    .tint(.red)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
+    }
+
+    // MARK: - Collapsible Log Section
+
+    private var collapsibleLogSection: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isLogExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: isLogExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption2)
+                        Label("Nhật ký trực tiếp (\(scrcpyRunner.logs.count))", systemImage: "terminal")
+                            .font(.caption.bold())
+                    }
                     .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+
+                if !scrcpyRunner.activeSessions.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(scrcpyRunner.activeSessions) { session in
+                                HStack(spacing: 4) {
+                                    Text(session.title)
+                                        .font(.caption2)
+                                    Button {
+                                        scrcpyRunner.stopSession(id: session.id)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption2)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.15))
+                                .cornerRadius(4)
+                            }
+                        }
+                    }
+                }
 
                 Spacer()
 
-                Button("Sao chép") {
-                    copyLogsToPasteboard()
-                }
-                .font(.caption)
+                if isLogExpanded {
+                    Button("Sao chép") {
+                        copyLogsToPasteboard()
+                    }
+                    .font(.caption)
 
-                Button("Xóa log") {
-                    scrcpyRunner.clearLogs()
+                    Button("Xóa log") {
+                        scrcpyRunner.clearLogs()
+                    }
+                    .font(.caption)
                 }
-                .font(.caption)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(Color(NSColor.windowBackgroundColor))
 
-            Divider()
+            if isLogExpanded {
+                Divider()
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(scrcpyRunner.logs) { entry in
-                            HStack(alignment: .top, spacing: 6) {
-                                Text("[\(entry.timestamp)]")
-                                    .foregroundColor(.secondary)
-                                Text("[\(entry.source)]")
-                                    .foregroundColor(entry.isError ? .orange : .accentColor)
-                                Text(entry.message)
-                                    .foregroundColor(entry.isError ? .red : .primary)
-                                    .textSelection(.enabled)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(scrcpyRunner.logs) { entry in
+                                HStack(alignment: .top, spacing: 6) {
+                                    Text("[\(entry.timestamp)]")
+                                        .foregroundColor(.secondary)
+                                    Text("[\(entry.source)]")
+                                        .foregroundColor(entry.isError ? .orange : .accentColor)
+                                    Text(entry.message)
+                                        .foregroundColor(entry.isError ? .red : .primary)
+                                        .textSelection(.enabled)
+                                }
+                                .font(.system(size: 11, design: .monospaced))
+                                .id(entry.id)
                             }
-                            .font(.system(size: 11, design: .monospaced))
-                            .id(entry.id)
                         }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .background(Color(NSColor.textBackgroundColor))
-                .onChange(of: scrcpyRunner.logs.count) { _ in
-                    if let lastID = scrcpyRunner.logs.last?.id {
-                        proxy.scrollTo(lastID, anchor: .bottom)
+                    .frame(height: 150)
+                    .background(Color(NSColor.textBackgroundColor))
+                    .onChange(of: scrcpyRunner.logs.count) { _ in
+                        if let lastID = scrcpyRunner.logs.last?.id {
+                            proxy.scrollTo(lastID, anchor: .bottom)
+                        }
                     }
                 }
             }
@@ -425,14 +308,45 @@ struct ContentView: View {
 
     // MARK: - Helpers
 
-    private func handleDiscoveredPairingDevices(_ devices: [DiscoveredADBDevice]) {
-        for device in devices {
-            scrcpyRunner.pairDevice(
-                ip: device.ipAddress,
-                port: device.port,
-                pin: pairingPIN,
-                serviceName: device.serviceName
-            )
+    private var availableTargets: [String] {
+        var result: [String] = []
+        for target in scrcpyRunner.connectedTargets where !result.contains(target) {
+            result.append(target)
+        }
+        for dev in mdnsBrowser.connectDevices where !result.contains(dev.addressString) {
+            result.append(dev.addressString)
+        }
+        return result
+    }
+
+    private func displayLabel(for target: String) -> String {
+        let isConnected = scrcpyRunner.connectedTargets.contains(target)
+        if let mdnsDev = mdnsBrowser.connectDevices.first(where: { $0.addressString == target }) {
+            let status = isConnected ? "Đã kết nối" : "Wi-Fi mDNS"
+            return "\(mdnsDev.serviceName) — \(target) [\(status)]"
+        }
+        return "\(target) [Đã kết nối]"
+    }
+
+    private func ensureValidSelectedTarget() {
+        let targets = availableTargets
+        if let current = selectedTarget, targets.contains(current) {
+            return
+        }
+        selectedTarget = targets.first
+    }
+
+    private func launchScrcpy(mode: ScrcpyModeConfig) {
+        guard let target = selectedTarget else { return }
+
+        if scrcpyRunner.connectedTargets.contains(target) {
+            scrcpyRunner.startSession(config: ScrcpyLaunchConfig(target: target, mode: mode))
+        } else if let mdnsDev = mdnsBrowser.connectDevices.first(where: { $0.addressString == target }) {
+            scrcpyRunner.connectDevice(ip: mdnsDev.ipAddress, port: mdnsDev.port) { connectedTarget in
+                ScrcpyLaunchConfig(target: connectedTarget, mode: mode)
+            }
+        } else {
+            scrcpyRunner.startSession(config: ScrcpyLaunchConfig(target: target, mode: mode))
         }
     }
 

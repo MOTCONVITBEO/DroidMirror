@@ -9,15 +9,28 @@ on:
 jobs:
   build:
     runs-on: macos-15-intel
+    timeout-minutes: 25
+
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Cache Homebrew downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: ${{ runner.os }}-intel-homebrew-${{ hashFiles('.github/workflows/build-macos-intel.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-intel-homebrew-
+
       - name: Install build tools and runtime dependencies via Intel Homebrew
         run: |
-          /usr/local/bin/brew update
-          /usr/local/bin/brew install xcodegen scrcpy android-platform-tools dylibbundler
+          /usr/local/bin/brew install --no-upgrade xcodegen scrcpy android-platform-tools dylibbundler
 
       - name: Generate Xcode project with XcodeGen
         run: |
