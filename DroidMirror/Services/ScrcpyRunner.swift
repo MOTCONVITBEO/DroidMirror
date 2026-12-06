@@ -279,6 +279,43 @@ struct LogEntry: Identifiable, Equatable {
     let isError: Bool
 }
 
+// MARK: - Quick Navigation & System Actions
+
+enum ADBQuickAction: String {
+    case back = "Quay lại (Back)"
+    case home = "Màn hình chính (Home)"
+    case recents = "Đa nhiệm (Recents)"
+    case notifications = "Mở Thông báo"
+    case quickSettings = "Mở Control Center"
+    case collapseStatusBar = "Thu gọn thanh trạng thái"
+    case power = "Tắt / Bật màn hình"
+    case volumeUp = "Tăng âm lượng"
+    case volumeDown = "Giảm âm lượng"
+
+    var shellArguments: [String] {
+        switch self {
+        case .back:
+            return ["shell", "input", "keyevent", "4"]
+        case .home:
+            return ["shell", "input", "keyevent", "3"]
+        case .recents:
+            return ["shell", "input", "keyevent", "187"]
+        case .notifications:
+            return ["shell", "cmd", "statusbar", "expand-notifications"]
+        case .quickSettings:
+            return ["shell", "cmd", "statusbar", "expand-settings"]
+        case .collapseStatusBar:
+            return ["shell", "cmd", "statusbar", "collapse"]
+        case .power:
+            return ["shell", "input", "keyevent", "26"]
+        case .volumeUp:
+            return ["shell", "input", "keyevent", "24"]
+        case .volumeDown:
+            return ["shell", "input", "keyevent", "25"]
+        }
+    }
+}
+
 // MARK: - Runner
 
 final class ScrcpyRunner: ObservableObject {
@@ -299,6 +336,7 @@ final class ScrcpyRunner: ObservableObject {
 
     private var runningProcesses: [UUID: Process] = [:]
     private let processQueue = DispatchQueue(label: "com.droidmirror.process", qos: .userInitiated)
+    private let quickActionQueue = DispatchQueue(label: "com.droidmirror.quickaction", qos: .userInitiated, attributes: .concurrent)
     private lazy var timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
@@ -701,6 +739,83 @@ final class ScrcpyRunner: ObservableObject {
                     isError: true
                 )
                 completion(-1, error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: - Quick Navigation & Screenshot
+
+    func executeQuickAction(_ action: ADBQuickAction, target: String) {
+        guard let adbURL = BinaryLocator.locateADB().url else {
+            appendLog(source: "ADB", message: "Không tìm thấy binary adb.", isError: true)
+            return
+        }
+
+        quickActionQueue.async { [weak self] in
+            let process = Process()
+            process.executableURL = adbURL
+            process.arguments = ["-s", target] + action.shellArguments
+
+            let stderrPipe = Pipe()
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = stderrPipe
+
+            do {
+                try process.run()
+                process.waitUntilExit()
+                if process.terminationStatus != 0 {
+                    let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                    let errMsg = String(data: errData, encoding: .utf8) ?? "Mã lỗi \(process.terminationStatus)"
+                    self?.appendLog(source: "Quick Nav", message: "[\(action.rawValue)] thất bại: \(errMsg)", isError: true)
+                }
+            } catch {
+                self?.appendLog(source: "Quick Nav", message: "[\(action.rawValue)] lỗi: \(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    func captureScreenshotToDesktop(target: String) {
+        guard let adbURL = BinaryLocator.locateADB().url else {
+            appendLog(source: "ADB", message: "Không tìm thấy binary adb.", isError: true)
+            return
+        }
+
+        appendLog(source: "Screenshot", message: "Đang chụp ảnh màn hình từ \(target)...")
+
+        quickActionQueue.async { [weak self] in
+            let process = Process()
+            process.executableURL = adbURL
+            process.arguments = ["-s", target, "exec-out", "screencap", "-p"]
+
+            let stdoutPipe = Pipe()
+            let stderrPipe = Pipe()
+            process.standardOutput = stdoutPipe
+            process.standardError = stderrPipe
+
+            do {
+                try process.run()
+
+                let imageData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+
+                guard process.terminationStatus == 0, !imageData.isEmpty else {
+                    let errMsg = String(data: errData, encoding: .utf8) ?? "Không có dữ liệu ảnh"
+                    self?.appendLog(source: "Screenshot", message: "Chụp màn hình thất bại: \(errMsg)", isError: true)
+                    return
+                }
+
+                let formatter = DateFormatter()
+                formatter.dateFormat = "yyyyMMdd_HHmmss"
+                let stamp = formatter.string(from: Date())
+                let fileURL = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Desktop")
+                    .appendingPathComponent("Android_Screen_\(stamp).png")
+
+                try imageData.write(to: fileURL)
+                self?.appendLog(source: "Screenshot", message: "Đã lưu ảnh màn hình ra Desktop: \(fileURL.lastPathComponent)")
+            } catch {
+                self?.appendLog(source: "Screenshot", message: "Lỗi chụp màn hình: \(error.localizedDescription)", isError: true)
             }
         }
     }

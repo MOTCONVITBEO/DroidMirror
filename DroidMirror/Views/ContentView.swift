@@ -4,6 +4,7 @@ import AppKit
 struct ContentView: View {
     @StateObject private var mdnsBrowser = ADBMDNSBrowser()
     @StateObject private var scrcpyRunner = ScrcpyRunner()
+    @StateObject private var floatingController = FloatingControlPanelController()
 
     @State private var selectedTarget: String? = nil
     @State private var serviceName: String = ContentView.generateServiceName()
@@ -23,6 +24,15 @@ struct ContentView: View {
             Divider()
             deviceAndSessionBar
             Divider()
+
+            if let quickTarget = connectedQuickTarget {
+                QuickControlBar(
+                    target: quickTarget,
+                    scrcpyRunner: scrcpyRunner,
+                    floatingController: floatingController
+                )
+                Divider()
+            }
 
             TabView {
                 MirrorTabView(
@@ -83,6 +93,12 @@ struct ContentView: View {
         .onDisappear {
             mdnsBrowser.stopScanning()
             scrcpyRunner.stopAllSessions()
+            floatingController.close()
+        }
+        .onChange(of: selectedTarget) { _ in
+            if let quickTarget = connectedQuickTarget {
+                floatingController.updateTarget(quickTarget, scrcpyRunner: scrcpyRunner)
+            }
         }
         .onChange(of: mdnsBrowser.pairingDevices) { devices in
             for device in devices {
@@ -307,6 +323,13 @@ struct ContentView: View {
     }
 
     // MARK: - Helpers
+
+    private var connectedQuickTarget: String? {
+        if let target = selectedTarget, scrcpyRunner.connectedTargets.contains(target) {
+            return target
+        }
+        return scrcpyRunner.connectedTargets.first
+    }
 
     private var availableTargets: [String] {
         var result: [String] = []

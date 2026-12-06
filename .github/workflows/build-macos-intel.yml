@@ -30,7 +30,13 @@ jobs:
 
       - name: Install build tools and runtime dependencies via Intel Homebrew
         run: |
-          /usr/local/bin/brew install --no-upgrade xcodegen scrcpy android-platform-tools dylibbundler
+          for pkg in xcodegen scrcpy android-platform-tools dylibbundler; do
+            if /usr/local/bin/brew list "$pkg" >/dev/null 2>&1; then
+              echo "$pkg already installed, skipping."
+            else
+              /usr/local/bin/brew install "$pkg"
+            fi
+          done
 
       - name: Generate Xcode project with XcodeGen
         run: |
