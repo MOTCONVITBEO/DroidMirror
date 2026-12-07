@@ -430,6 +430,8 @@ final class ScrcpyRunner: ObservableObject {
     @Published private(set) var installedPackages: [String] = []
     @Published private(set) var activeForceDesktopTargets: Set<String> = []
     @Published private(set) var isRunningMagicDesktop: Bool = false
+    @Published private(set) var detectedGatewayIP: String? = nil
+    @Published private(set) var hotspotStatusMessage: String? = nil
 
     var isRunningScrcpy: Bool {
         !activeSessions.isEmpty
@@ -986,6 +988,82 @@ final class ScrcpyRunner: ObservableObject {
                 stopSession(id: sessionID)
             }
         }
+    }
+
+    // MARK: - Hotspot / Port 5555 Quick Connect
+
+    func connectHotspotPort5555(silent: Bool = false) {
+        guard let adbURL = BinaryLocator.locateADB().url else {
+            if !silent {
+                appendLog(source: "Hotspot", message: "Không tìm thấy binary adb.", isError: true)
+            }
+            return
+        }
+
+        if !silent {
+            DispatchQueue.main.async {
+                self.isConnecting = true
+                self.hotspotStatusMessage = "Đang dò Gateway Hotspot..."
+            }
+        }
+
+        processQueue.async { [weak self] in
+            guard let self = self else { return }
+
+            guard let gatewayIP = self.detectDefaultGatewayIP() else {
+                DispatchQueue.main.async {
+                    if !silent { self.isConnecting = false }
+                    self.detectedGatewayIP = nil
+                    if !silent {
+                        self.hotspotStatusMessage = "Không tìm thấy Default Gateway."
+                        self.appendLog(source: "Hotspot", message: "Không tìm thấy Default Gateway qua /sbin/route.", isError: true)
+                    }
+                }
+                return
+            }
+
+            DispatchQueue.main.async {
+                self.detectedGatewayIP = gatewayIP
+            }
+
+            let target = "\(gatewayIP):5555"
+            if !silent {
+                self.appendLog(source: "Hotspot", message: "Tìm thấy Gateway \(gatewayIP). Đang kết nối \(target)...")
+            }
+
+            let result = self.runSyncCommand(
+                executableURL: adbURL,
+                arguments: ["connect", target],
+                logSource: silent ? nil : "Hotspot"
+            )
+
+            let lower = result.output.lowercased()
+            let success = result.exitCode == 0 && (lower.contains("connected to") || lower.contains("already connected"))
+
+            DispatchQueue.main.async {
+                if !silent { self.isConnecting = false }
+                if success {
+                    self.hotspotStatusMessage = "Đã kết nối \(target)"
+                    if silent {
+                        self.appendLog(source: "Hotspot", message: "Tự động nhận diện thiết bị qua Hotspot/5555: \(target)")
+                    }
+                } else if !silent {
+                    self.hotspotStatusMessage = "Không thể kết nối \(target) (hãy bật cổng 5555 trên Droid Companion)"
+                }
+            }
+
+            self.refreshADBDevices()
+        }
+    }
+
+    func connectManualAddress(ip: String, portString: String) {
+        let cleanIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanIP.isEmpty else {
+            appendLog(source: "ADB", message: "Vui lòng nhập địa chỉ IP điện thoại.", isError: true)
+            return
+        }
+        let port = Int(portString.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 5555
+        connectDevice(ip: cleanIP, port: port)
     }
 
     // MARK: - Magic Desktop (1-Tap Hotspot / Wi-Fi)

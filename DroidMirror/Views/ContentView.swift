@@ -112,6 +112,7 @@ struct ContentView: View {
             scrcpyResolution = BinaryLocator.locateScrcpy()
             mdnsBrowser.startScanning()
             scrcpyRunner.refreshADBDevices()
+            scrcpyRunner.connectHotspotPort5555(silent: true)
             noADBServer.setLogHandler { message, isError in
                 scrcpyRunner.appendLog(source: "No-ADB", message: message, isError: isError)
             }

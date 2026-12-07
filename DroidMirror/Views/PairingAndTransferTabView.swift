@@ -11,10 +11,12 @@ struct PairingAndTransferTabView: View {
     let onRegenerateQR: () -> Void
 
     @State private var isDropTargeted: Bool = false
+    @State private var manualIP: String = ""
+    @State private var manualPort: String = "5555"
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
-            // QR Pairing
+            // Cột trái: QR Pairing (mDNS _adb-tls-pairing._tcp)
             GroupBox {
                 VStack(spacing: 12) {
                     HStack {
@@ -94,76 +96,140 @@ struct PairingAndTransferTabView: View {
             }
             .frame(width: 320)
 
-            // Drag & Drop File Transfer & APK Installer
-            GroupBox {
-                VStack(spacing: 14) {
-                    HStack {
-                        Label("Kéo & Thả File / Cài đặt APK", systemImage: "tray.and.arrow.down.fill")
-                            .font(.headline)
-                        Spacer()
-                        if scrcpyRunner.isTransferringFile {
-                            ProgressView()
-                                .scaleEffect(0.6)
-                        }
-                    }
-
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12)
-                            .strokeBorder(
-                                isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.4),
-                                style: StrokeStyle(lineWidth: 2, dash: [8, 5])
-                            )
-                            .background(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .fill(isDropTargeted ? Color.accentColor.opacity(0.1) : Color(NSColor.controlBackgroundColor))
-                            )
-
-                        VStack(spacing: 10) {
-                            Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : "doc.badge.plus")
-                                .font(.system(size: 38))
-                                .foregroundColor(isDropTargeted ? .accentColor : .secondary)
-
-                            Text("Kéo thả file bất kỳ vào đây")
+            // Cột phải: Kết nối Hotspot / Port 5555 + Kéo thả file
+            VStack(spacing: 12) {
+                // Thẻ Kết nối Hotspot / Port 5555 (Dùng với Droid Companion)
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Label("Kết nối Hotspot / Port 5555 (Dùng với Droid Companion)", systemImage: "personalhotspot")
                                 .font(.headline)
-
-                            VStack(spacing: 4) {
-                                Text("• File .apk → Tự động cài đặt (adb install -r)")
-                                Text("• Ảnh, Video, PDF... → Gửi vào /sdcard/Download/")
+                            Spacer()
+                            if let gw = scrcpyRunner.detectedGatewayIP {
+                                Text("Gateway: \(gw)")
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundColor(.secondary)
                             }
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-
-                            if let target = selectedTarget {
-                                Text("Thiết bị đích: \(target)")
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundColor(.accentColor)
-                                    .padding(.top, 4)
-                            } else {
-                                Text("Chưa chọn thiết bị kết nối ở thanh trên")
-                                    .font(.caption)
-                                    .foregroundColor(.orange)
-                                    .padding(.top, 4)
-                            }
-
-                            Button {
-                                pickFilesWithPanel()
-                            } label: {
-                                Label("Hoặc chọn file từ Finder...", systemImage: "folder")
-                            }
-                            .disabled(selectedTarget == nil)
-                            .padding(.top, 4)
                         }
-                        .padding(20)
+
+                        HStack(spacing: 10) {
+                            Button {
+                                scrcpyRunner.connectHotspotPort5555(silent: false)
+                            } label: {
+                                Label("Tự dò Hotspot & Kết nối (Port 5555)", systemImage: "antenna.radiowaves.left.and.right")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.green)
+
+                            if let status = scrcpyRunner.hotspotStatusMessage {
+                                Text(status)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Text("IP thủ công:")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+
+                            TextField("Ví dụ: 192.168.1.15", text: $manualIP)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(.caption, design: .monospaced))
+                                .frame(maxWidth: 180)
+
+                            Text("Cổng:")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+
+                            TextField("5555", text: $manualPort)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(.caption, design: .monospaced))
+                                .frame(width: 65)
+
+                            Button("Kết nối") {
+                                scrcpyRunner.connectManualAddress(ip: manualIP, portString: manualPort)
+                            }
+                            .disabled(manualIP.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
                     }
-                    .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-                        handleDrop(providers: providers)
-                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(8)
+
+                // Kéo & Thả File / Cài đặt APK
+                GroupBox {
+                    VStack(spacing: 10) {
+                        HStack {
+                            Label("Kéo & Thả File / Cài đặt APK", systemImage: "tray.and.arrow.down.fill")
+                                .font(.headline)
+                            Spacer()
+                            if scrcpyRunner.isTransferringFile {
+                                ProgressView()
+                                    .scaleEffect(0.6)
+                            }
+                        }
+
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 12)
+                                .strokeBorder(
+                                    isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.4),
+                                    style: StrokeStyle(lineWidth: 2, dash: [8, 5])
+                                )
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12)
+                                        .fill(isDropTargeted ? Color.accentColor.opacity(0.1) : Color(NSColor.controlBackgroundColor))
+                                )
+
+                            VStack(spacing: 8) {
+                                Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : "doc.badge.plus")
+                                    .font(.system(size: 30))
+                                    .foregroundColor(isDropTargeted ? .accentColor : .secondary)
+
+                                Text("Kéo thả file bất kỳ vào đây")
+                                    .font(.subheadline.bold())
+
+                                VStack(spacing: 2) {
+                                    Text("• File .apk → Tự động cài đặt (adb install -r)")
+                                    Text("• Ảnh, Video, PDF... → Gửi vào /sdcard/Download/")
+                                }
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+
+                                if let target = selectedTarget {
+                                    Text("Thiết bị đích: \(target)")
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundColor(.accentColor)
+                                } else {
+                                    Text("Chưa chọn thiết bị kết nối ở thanh trên")
+                                        .font(.caption)
+                                        .foregroundColor(.orange)
+                                }
+
+                                Button {
+                                    pickFilesWithPanel()
+                                } label: {
+                                    Label("Hoặc chọn file từ Finder...", systemImage: "folder")
+                                }
+                                .disabled(selectedTarget == nil)
+                            }
+                            .padding(14)
+                        }
+                        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                            handleDrop(providers: providers)
+                        }
+                    }
+                    .padding(8)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(14)
+        .onAppear {
+            scrcpyRunner.connectHotspotPort5555(silent: true)
+        }
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
