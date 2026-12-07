@@ -410,13 +410,24 @@ object AdbPortManager {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun runShizukuCommand(command: String): CommandResult {
         if (!isShizukuReady()) {
             return CommandResult(-1, "Shizuku chưa sẵn sàng hoặc chưa được cấp quyền")
         }
         return try {
-            val process = Shizuku.newProcess(arrayOf("sh", "-c", command), null, null)
+            val newProcessMethod = Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            )
+            newProcessMethod.isAccessible = true
+            val process = newProcessMethod.invoke(
+                null,
+                arrayOf("sh", "-c", command),
+                null,
+                null
+            ) as Process
             val stdout = BufferedReader(InputStreamReader(process.inputStream)).readText()
             val stderr = BufferedReader(InputStreamReader(process.errorStream)).readText()
             val exitCode = process.waitFor()
