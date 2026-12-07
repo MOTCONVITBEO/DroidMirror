@@ -5,6 +5,8 @@ struct ContentView: View {
     @StateObject private var mdnsBrowser = ADBMDNSBrowser()
     @StateObject private var scrcpyRunner = ScrcpyRunner()
     @StateObject private var floatingController = FloatingControlPanelController()
+    @StateObject private var noADBServer = NoADBServer()
+    @StateObject private var noADBWindowController = NoADBMirrorWindowController()
 
     @State private var selectedTarget: String? = nil
     @State private var serviceName: String = ContentView.generateServiceName()
@@ -13,8 +15,10 @@ struct ContentView: View {
     @State private var mirrorOptions = MirrorOptions()
     @State private var cameraOptions = CameraOptions()
     @State private var virtualDisplayOptions = VirtualDisplayOptions()
+    @State private var desktopOptions = DesktopOptions()
 
     @State private var isLogExpanded: Bool = true
+    @State private var isShowingADBConsole: Bool = false
     @State private var adbResolution = BinaryLocator.locateADB()
     @State private var scrcpyResolution = BinaryLocator.locateScrcpy()
 
@@ -66,6 +70,17 @@ struct ContentView: View {
                     Label("Màn hình ảo", systemImage: "macwindow.on.rectangle")
                 }
 
+                DesktopTabView(
+                    options: $desktopOptions,
+                    scrcpyRunner: scrcpyRunner,
+                    selectedTarget: selectedTarget
+                ) { desktop in
+                    launchScrcpy(mode: .desktop(desktop))
+                }
+                .tabItem {
+                    Label("Desktop (DeX)", systemImage: "desktopcomputer")
+                }
+
                 PairingAndTransferTabView(
                     serviceName: serviceName,
                     pairingPIN: pairingPIN,
@@ -76,6 +91,14 @@ struct ContentView: View {
                 )
                 .tabItem {
                     Label("Ghép đôi & File", systemImage: "qrcode")
+                }
+
+                NoADBTabView(
+                    server: noADBServer,
+                    windowController: noADBWindowController
+                )
+                .tabItem {
+                    Label("Không ADB", systemImage: "wifi.exclamationmark")
                 }
             }
             .padding(.top, 8)
@@ -89,11 +112,16 @@ struct ContentView: View {
             scrcpyResolution = BinaryLocator.locateScrcpy()
             mdnsBrowser.startScanning()
             scrcpyRunner.refreshADBDevices()
+            noADBServer.setLogHandler { message, isError in
+                scrcpyRunner.appendLog(source: "No-ADB", message: message, isError: isError)
+            }
         }
         .onDisappear {
             mdnsBrowser.stopScanning()
             scrcpyRunner.stopAllSessions()
             floatingController.close()
+            noADBWindowController.close()
+            noADBServer.stop()
         }
         .onChange(of: selectedTarget) { _ in
             if let quickTarget = connectedQuickTarget {
@@ -115,6 +143,12 @@ struct ContentView: View {
         }
         .onChange(of: scrcpyRunner.connectedTargets) { _ in
             ensureValidSelectedTarget()
+        }
+        .sheet(isPresented: $isShowingADBConsole) {
+            ADBConsoleSheetView(
+                scrcpyRunner: scrcpyRunner,
+                selectedTarget: connectedQuickTarget ?? selectedTarget
+            )
         }
     }
 
@@ -138,6 +172,14 @@ struct ContentView: View {
 
             binaryBadge(title: "adb", resolution: adbResolution)
             binaryBadge(title: "scrcpy", resolution: scrcpyResolution)
+
+            Button {
+                isShowingADBConsole = true
+            } label: {
+                Label("ADB Terminal", systemImage: "terminal.fill")
+            }
+            .keyboardShortcut("t", modifiers: .command)
+            .help("Mở ADB & scrcpy Terminal + Thư viện 39 lệnh (⌘T)")
 
             Button {
                 adbResolution = BinaryLocator.locateADB()
@@ -204,6 +246,33 @@ struct ContentView: View {
             }
 
             Spacer()
+
+            Button {
+                launchScrcpy(mode: .mirror(.gamingProPreset))
+            } label: {
+                Label("Chơi Game Pro", systemImage: "gamecontroller.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.purple)
+            .disabled(selectedTarget == nil)
+            .help("Preset Chơi Game Pro (1–2 Tay Cầm UHID, 60 FPS, 16 Mbps, tắt màn hình)")
+
+            if scrcpyRunner.isRunningMagicDesktop {
+                Button {
+                    scrcpyRunner.cancelMagicDesktop()
+                } label: {
+                    Label("Dừng Magic Desktop", systemImage: "xmark.circle.fill")
+                }
+                .tint(.orange)
+            } else {
+                Button {
+                    scrcpyRunner.launchMagicDesktop(resolution: desktopOptions.resolution)
+                } label: {
+                    Label("Magic Desktop (Hotspot / Wi-Fi)", systemImage: "desktopcomputer")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+            }
 
             if scrcpyRunner.isRunningScrcpy {
                 HStack(spacing: 8) {

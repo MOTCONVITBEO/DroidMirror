@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">DroidMirror Companion</string>
+    <string name="accessibility_description">Cho phép DroidMirror trên Mac thực hiện chạm, vuốt và bấm nút điều hướng từ xa không cần ADB.</string>
+</resources>

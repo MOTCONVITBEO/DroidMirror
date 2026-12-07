@@ -96,6 +96,8 @@ struct MirrorOptions: Equatable {
     var turnScreenOff: Bool = false
     var stayAwake: Bool = true
     var keyboardUHID: Bool = true
+    var mouseUHID: Bool = false
+    var gamepadUHID: Bool = false
     var showTouches: Bool = false
     var alwaysOnTop: Bool = false
     var windowBorderless: Bool = false
@@ -103,6 +105,26 @@ struct MirrorOptions: Equatable {
     var enableAudio: Bool = true
     var audioSource: MirrorAudioSource = .output
     var recordToDesktop: Bool = false
+
+    static var gamingProPreset: MirrorOptions {
+        MirrorOptions(
+            maxSize: .original,
+            bitrate: .mbps16,
+            maxFPS: .fps60,
+            orientation: .auto,
+            turnScreenOff: true,
+            stayAwake: true,
+            keyboardUHID: true,
+            mouseUHID: false,
+            gamepadUHID: true,
+            showTouches: false,
+            alwaysOnTop: false,
+            windowBorderless: false,
+            enableAudio: true,
+            audioSource: .output,
+            recordToDesktop: false
+        )
+    }
 }
 
 // MARK: - Camera Mode Options
@@ -165,12 +187,69 @@ struct VirtualDisplayOptions: Equatable {
     var packageName: String = ""
 }
 
+// MARK: - Desktop (DeX / PC) Mode Options
+
+enum DesktopMechanism: String, CaseIterable, Identifiable {
+    case virtualDisplay = "Cơ chế 1: Màn hình ảo Desktop (Android 10+)"
+    case forceMainDisplay = "Cơ chế 2: Ép Desktop trên màn hình chính"
+
+    var id: String { rawValue }
+}
+
+enum DesktopResolution: String, CaseIterable, Identifiable {
+    case hd1600 = "1600x900"
+    case fhd1920 = "1920x1080"
+    case qhd2560 = "2560x1440"
+
+    var id: String { rawValue }
+}
+
+enum DesktopDPI: Int, CaseIterable, Identifiable {
+    case dpi140 = 140
+    case dpi160 = 160
+    case dpi200 = 200
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .dpi140: return "140 DPI - Siêu rộng"
+        case .dpi160: return "160 DPI - Chuẩn Desktop"
+        case .dpi200: return "200 DPI - Vừa phải"
+        }
+    }
+}
+
+enum DesktopLandscapeOrientation: String, CaseIterable, Identifiable {
+    case deg90 = "90°"
+    case deg270 = "270°"
+
+    var id: String { rawValue }
+
+    var cliValue: String {
+        switch self {
+        case .deg90: return "90"
+        case .deg270: return "270"
+        }
+    }
+}
+
+struct DesktopOptions: Equatable {
+    var mechanism: DesktopMechanism = .virtualDisplay
+    var resolution: DesktopResolution = .fhd1920
+    var dpi: DesktopDPI = .dpi160
+    var orientation: DesktopLandscapeOrientation = .deg90
+    var keyboardUHID: Bool = true
+    var turnScreenOff: Bool = true
+}
+
 // MARK: - Unified Launch Config
 
 enum ScrcpyModeConfig: Equatable {
     case mirror(MirrorOptions)
     case camera(CameraOptions)
     case virtualDisplay(VirtualDisplayOptions)
+    case desktop(DesktopOptions)
 }
 
 struct ScrcpyLaunchConfig: Equatable {
@@ -186,6 +265,8 @@ struct ScrcpyLaunchConfig: Equatable {
         case .virtualDisplay(let vd):
             let appLabel = vd.packageName.trimmingCharacters(in: .whitespacesAndNewlines)
             return appLabel.isEmpty ? "Màn hình ảo (\(target))" : "App: \(appLabel)"
+        case .desktop(let desk):
+            return desk.mechanism == .virtualDisplay ? "Desktop DeX (\(target))" : "Force Desktop (\(target))"
         }
     }
 
@@ -212,6 +293,12 @@ struct ScrcpyLaunchConfig: Equatable {
             }
             if opt.keyboardUHID {
                 args.append("--keyboard=uhid")
+            }
+            if opt.mouseUHID {
+                args.append("--mouse=uhid")
+            }
+            if opt.gamepadUHID {
+                args.append("--gamepad=uhid")
             }
             if opt.showTouches {
                 args.append("--show-touches")
@@ -253,6 +340,20 @@ struct ScrcpyLaunchConfig: Equatable {
             let trimmedPkg = vd.packageName.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedPkg.isEmpty {
                 args.append("--start-app=\(trimmedPkg)")
+            }
+
+        case .desktop(let desk):
+            switch desk.mechanism {
+            case .virtualDisplay:
+                args.append("--new-display=\(desk.resolution.rawValue)/\(desk.dpi.rawValue)")
+            case .forceMainDisplay:
+                args.append("--orientation=\(desk.orientation.cliValue)")
+            }
+            if desk.keyboardUHID {
+                args.append("--keyboard=uhid")
+            }
+            if desk.turnScreenOff {
+                args.append("--turn-screen-off")
             }
         }
 
@@ -327,12 +428,17 @@ final class ScrcpyRunner: ObservableObject {
     @Published private(set) var connectedTargets: [String] = []
     @Published private(set) var pairedServiceNames: Set<String> = []
     @Published private(set) var installedPackages: [String] = []
+    @Published private(set) var activeForceDesktopTargets: Set<String> = []
+    @Published private(set) var isRunningMagicDesktop: Bool = false
 
     var isRunningScrcpy: Bool {
         !activeSessions.isEmpty
     }
 
     private var runningProcesses: [UUID: Process] = [:]
+    private var forceDesktopSessionTargets: [UUID: String] = [:]
+    private var magicDesktopWaitProcess: Process?
+    private var isMagicDesktopCancelled: Bool = false
     private let processQueue = DispatchQueue(label: "com.droidmirror.process", qos: .userInitiated)
     private let quickActionQueue = DispatchQueue(label: "com.droidmirror.quickaction", qos: .userInitiated, attributes: .concurrent)
     private lazy var timeFormatter: DateFormatter = {
@@ -570,6 +676,14 @@ final class ScrcpyRunner: ObservableObject {
         processQueue.async { [weak self] in
             guard let self = self else { return }
 
+            if case .desktop(let desk) = config.mode, desk.mechanism == .forceMainDisplay {
+                self.setDisplayDensitySync(target: config.target, dpi: desk.dpi.rawValue)
+                DispatchQueue.main.async {
+                    self.forceDesktopSessionTargets[sessionID] = config.target
+                    self.activeForceDesktopTargets.insert(config.target)
+                }
+            }
+
             let process = Process()
             process.executableURL = scrcpyURL
             process.arguments = arguments
@@ -603,9 +717,17 @@ final class ScrcpyRunner: ObservableObject {
             process.terminationHandler = { [weak self] proc in
                 stdoutPipe.fileHandleForReading.readabilityHandler = nil
                 stderrPipe.fileHandleForReading.readabilityHandler = nil
+                var resetTarget: String?
                 DispatchQueue.main.async {
                     self?.runningProcesses.removeValue(forKey: sessionID)
                     self?.activeSessions.removeAll { $0.id == sessionID }
+                    if let target = self?.forceDesktopSessionTargets.removeValue(forKey: sessionID) {
+                        self?.activeForceDesktopTargets.remove(target)
+                        resetTarget = target
+                    }
+                    if let target = resetTarget {
+                        self?.resetDisplayDensity(target: target)
+                    }
                 }
                 self?.appendLog(
                     source: "scrcpy",
@@ -816,5 +938,570 @@ final class ScrcpyRunner: ObservableObject {
                 self?.appendLog(source: "Screenshot", message: "Lỗi chụp màn hình: \(error.localizedDescription)", isError: true)
             }
         }
+    }
+
+    // MARK: - Desktop Mode Density Helpers
+
+    private func setDisplayDensitySync(target: String, dpi: Int) {
+        guard let adbURL = BinaryLocator.locateADB().url else { return }
+        appendLog(source: "Desktop Mode", message: "Đang đặt DPI màn hình chính thành \(dpi) trên \(target)...")
+
+        let process = Process()
+        process.executableURL = adbURL
+        process.arguments = ["-s", target, "shell", "wm", "density", "\(dpi)"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            appendLog(source: "Desktop Mode", message: "Không thể đặt wm density: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func resetDisplayDensity(target: String) {
+        guard let adbURL = BinaryLocator.locateADB().url else { return }
+        appendLog(source: "Desktop Mode", message: "Đang khôi phục DPI mặc định (wm density reset) cho \(target)...")
+
+        runOneShotProcess(
+            executableURL: adbURL,
+            arguments: ["-s", target, "shell", "wm", "density", "reset"],
+            source: "Desktop Mode"
+        ) { [weak self] exitCode, _ in
+            if exitCode == 0 {
+                self?.appendLog(source: "Desktop Mode", message: "Đã khôi phục giao diện điện thoại về kích thước gốc.")
+            }
+        }
+    }
+
+    func exitDesktopMode(target: String) {
+        let matchingSessionIDs = forceDesktopSessionTargets
+            .filter { $0.value == target }
+            .map { $0.key }
+
+        if matchingSessionIDs.isEmpty {
+            resetDisplayDensity(target: target)
+        } else {
+            for sessionID in matchingSessionIDs {
+                stopSession(id: sessionID)
+            }
+        }
+    }
+
+    // MARK: - Magic Desktop (1-Tap Hotspot / Wi-Fi)
+
+    func cancelMagicDesktop() {
+        isMagicDesktopCancelled = true
+        if let waitProc = magicDesktopWaitProcess, waitProc.isRunning {
+            waitProc.terminate()
+        }
+        magicDesktopWaitProcess = nil
+        DispatchQueue.main.async {
+            self.isRunningMagicDesktop = false
+        }
+        appendLog(source: "Magic Desktop", message: "Đã hủy tiến trình Magic Desktop.")
+    }
+
+    func launchMagicDesktop(resolution: DesktopResolution = .fhd1920) {
+        guard !isRunningMagicDesktop else { return }
+
+        guard let adbURL = BinaryLocator.locateADB().url else {
+            appendLog(source: "Magic Desktop", message: "Không tìm thấy binary adb.", isError: true)
+            return
+        }
+        guard BinaryLocator.locateScrcpy().url != nil else {
+            appendLog(source: "Magic Desktop", message: "Không tìm thấy binary scrcpy.", isError: true)
+            return
+        }
+
+        isMagicDesktopCancelled = false
+        DispatchQueue.main.async {
+            self.isRunningMagicDesktop = true
+        }
+
+        processQueue.async { [weak self] in
+            guard let self = self else { return }
+
+            defer {
+                DispatchQueue.main.async {
+                    self.isRunningMagicDesktop = false
+                    self.magicDesktopWaitProcess = nil
+                }
+            }
+
+            // Bước 1: Tự tìm IP Gateway (IP điện thoại khi phát Wi-Fi Hotspot)
+            self.appendLog(source: "Magic Desktop", message: "Bước 1/4: Đang dò IP Gateway mạng Wi-Fi / Hotspot...")
+            if let gatewayIP = self.detectDefaultGatewayIP() {
+                self.appendLog(source: "Magic Desktop", message: "Tìm thấy Gateway: \(gatewayIP). Đang thử kết nối \(gatewayIP):5555...")
+                _ = self.runSyncCommand(executableURL: adbURL, arguments: ["connect", "\(gatewayIP):5555"], logSource: "Magic Desktop")
+            } else {
+                self.appendLog(source: "Magic Desktop", message: "Không dò được Default Gateway, chuyển sang kiểm tra adb devices...")
+            }
+
+            if self.isMagicDesktopCancelled { return }
+
+            // Bước 2: Kiểm tra thiết bị đang kết nối
+            self.appendLog(source: "Magic Desktop", message: "Bước 2/4: Đang kiểm tra danh sách thiết bị ADB...")
+            var targets = self.parseADBDeviceTargets(from: self.runSyncCommand(executableURL: adbURL, arguments: ["devices"], logSource: nil).output)
+
+            if targets.isEmpty {
+                self.appendLog(
+                    source: "Magic Desktop",
+                    message: "⚠️ Chưa thấy kết nối không dây. Hãy cắm cáp USB trong 3 giây để kích hoạt cổng 5555 lần đầu..."
+                )
+
+                let waitProc = Process()
+                waitProc.executableURL = adbURL
+                waitProc.arguments = ["wait-for-device"]
+                waitProc.standardOutput = FileHandle.nullDevice
+                waitProc.standardError = FileHandle.nullDevice
+                self.magicDesktopWaitProcess = waitProc
+
+                do {
+                    try waitProc.run()
+                    waitProc.waitUntilExit()
+                } catch {
+                    self.appendLog(source: "Magic Desktop", message: "Lỗi khi chờ thiết bị USB: \(error.localizedDescription)", isError: true)
+                    return
+                }
+                self.magicDesktopWaitProcess = nil
+
+                if self.isMagicDesktopCancelled { return }
+
+                self.appendLog(source: "Magic Desktop", message: "Đã nhận thiết bị USB! Đang kích hoạt adb tcpip 5555...")
+                _ = self.runSyncCommand(executableURL: adbURL, arguments: ["tcpip", "5555"], logSource: "Magic Desktop")
+                Thread.sleep(forTimeInterval: 2.0)
+
+                if self.isMagicDesktopCancelled { return }
+
+                if let gatewayIP = self.detectDefaultGatewayIP() {
+                    self.appendLog(source: "Magic Desktop", message: "Đang kết nối Wi-Fi tới \(gatewayIP):5555...")
+                    _ = self.runSyncCommand(executableURL: adbURL, arguments: ["connect", "\(gatewayIP):5555"], logSource: "Magic Desktop")
+                }
+
+                targets = self.parseADBDeviceTargets(from: self.runSyncCommand(executableURL: adbURL, arguments: ["devices"], logSource: nil).output)
+            }
+
+            if self.isMagicDesktopCancelled { return }
+
+            guard let targetDevice = targets.first(where: { $0.contains(":5555") }) ?? targets.first else {
+                self.appendLog(source: "Magic Desktop", message: "Không tìm thấy thiết bị nào sẵn sàng để khởi chạy.", isError: true)
+                return
+            }
+
+            DispatchQueue.main.async {
+                self.connectedTargets = targets
+            }
+
+            // Bước 3: Bật chế độ Desktop & Freeform trên Android (mở khóa cho cả Honor / Android bị ẩn)
+            self.appendLog(source: "Magic Desktop", message: "Bước 3/4: Đang mở khóa Desktop Mode & Freeform Windows trên \(targetDevice)...")
+            _ = self.runSyncCommand(
+                executableURL: adbURL,
+                arguments: ["-s", targetDevice, "shell", "settings", "put", "global", "force_desktop_mode_on_external_displays", "1"],
+                logSource: "Magic Desktop"
+            )
+            _ = self.runSyncCommand(
+                executableURL: adbURL,
+                arguments: ["-s", targetDevice, "shell", "settings", "put", "global", "enable_freeform_support", "1"],
+                logSource: "Magic Desktop"
+            )
+
+            if self.isMagicDesktopCancelled { return }
+
+            // Bước 4: Khởi chạy màn hình ảo Desktop
+            self.appendLog(source: "Magic Desktop", message: "Bước 4/4: Đang mở màn hình ảo Desktop \(resolution.rawValue)...")
+            let desktopConfig = DesktopOptions(
+                mechanism: .virtualDisplay,
+                resolution: resolution,
+                dpi: .dpi160,
+                orientation: .deg90,
+                keyboardUHID: true,
+                turnScreenOff: true
+            )
+            // Magic Desktop yêu cầu --new-display=<width>x<height> --stay-awake --turn-screen-off --keyboard=uhid
+            self.launchMagicDesktopScrcpy(target: targetDevice, resolution: resolution, options: desktopConfig)
+        }
+    }
+
+    private func launchMagicDesktopScrcpy(target: String, resolution: DesktopResolution, options: DesktopOptions) {
+        guard let scrcpyURL = BinaryLocator.locateScrcpy().url else { return }
+
+        let sessionID = UUID()
+        let arguments = [
+            "-s", target,
+            "--new-display=\(resolution.rawValue)",
+            "--stay-awake",
+            "--turn-screen-off",
+            "--keyboard=uhid"
+        ]
+        let session = ActiveScrcpySession(
+            id: sessionID,
+            target: target,
+            title: "Magic Desktop (\(target))",
+            startedAt: Date()
+        )
+
+        appendLog(source: "scrcpy", message: "Khởi chạy [\(session.title)]: scrcpy \(arguments.joined(separator: " "))")
+
+        let process = Process()
+        process.executableURL = scrcpyURL
+        process.arguments = arguments
+
+        var env = ProcessInfo.processInfo.environment
+        if let adbURL = BinaryLocator.locateADB().url {
+            env["ADB"] = adbURL.path
+        }
+        if let serverURL = BinaryLocator.locateScrcpyServer() {
+            env["SCRCPY_SERVER_PATH"] = serverURL.path
+        }
+        process.environment = env
+
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+
+        stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            self?.appendLog(source: "scrcpy", message: text, isError: false)
+        }
+
+        stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            self?.appendLog(source: "scrcpy", message: text, isError: true)
+        }
+
+        process.terminationHandler = { [weak self] proc in
+            stdoutPipe.fileHandleForReading.readabilityHandler = nil
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            DispatchQueue.main.async {
+                self?.runningProcesses.removeValue(forKey: sessionID)
+                self?.activeSessions.removeAll { $0.id == sessionID }
+            }
+            self?.appendLog(
+                source: "scrcpy",
+                message: "Phiên [\(session.title)] đã kết thúc (mã thoát: \(proc.terminationStatus))."
+            )
+        }
+
+        do {
+            try process.run()
+            DispatchQueue.main.async {
+                self.runningProcesses[sessionID] = process
+                self.activeSessions.append(session)
+            }
+        } catch {
+            stdoutPipe.fileHandleForReading.readabilityHandler = nil
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            appendLog(source: "Magic Desktop", message: "Không thể khởi chạy scrcpy: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func exportMagicDesktopScriptToDesktop(resolution: DesktopResolution = .fhd1920) {
+        let adbPath = BinaryLocator.locateADB().url?.path ?? "/usr/local/bin/adb"
+        let scrcpyPath = BinaryLocator.locateScrcpy().url?.path ?? "/usr/local/bin/scrcpy"
+        let scrcpyServerEnv: String
+        if let serverPath = BinaryLocator.locateScrcpyServer()?.path {
+            scrcpyServerEnv = "export SCRCPY_SERVER_PATH=\"\(serverPath)\"\n"
+        } else {
+            scrcpyServerEnv = ""
+        }
+
+        let scriptContent = """
+        #!/bin/zsh
+        set -e
+        ADB="\(adbPath)"
+        SCRCPY="\(scrcpyPath)"
+        \(scrcpyServerEnv)
+        GATEWAY_IP=$(/sbin/route -n get default 2>/dev/null | awk '/gateway:/ {print $2}' | head -n 1)
+        if [ -n "$GATEWAY_IP" ]; then
+          "$ADB" connect "$GATEWAY_IP:5555" || true
+        fi
+
+        DEVICE_COUNT=$("$ADB" devices | grep -c $'\\tdevice$' || true)
+        if [ "$DEVICE_COUNT" -eq 0 ]; then
+          echo "Chua thay ket noi khong day. Hay cam cap USB de kich hoat cong 5555..."
+          "$ADB" wait-for-device
+          "$ADB" tcpip 5555
+          sleep 2
+          GATEWAY_IP=$(/sbin/route -n get default 2>/dev/null | awk '/gateway:/ {print $2}' | head -n 1)
+          if [ -n "$GATEWAY_IP" ]; then
+            "$ADB" connect "$GATEWAY_IP:5555" || true
+          fi
+        fi
+
+        "$ADB" shell settings put global force_desktop_mode_on_external_displays 1
+        "$ADB" shell settings put global enable_freeform_support 1
+        "$SCRCPY" --new-display=\(resolution.rawValue) --stay-awake --turn-screen-off --keyboard=uhid
+        """
+
+        let fileURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Desktop")
+            .appendingPathComponent("MagicDesktop.command")
+
+        do {
+            try scriptContent.write(to: fileURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fileURL.path)
+            appendLog(source: "Magic Desktop", message: "Đã xuất script ra Desktop: \(fileURL.path)")
+        } catch {
+            appendLog(source: "Magic Desktop", message: "Lỗi xuất MagicDesktop.command: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func detectDefaultGatewayIP() -> String? {
+        let routeURL = URL(fileURLWithPath: "/sbin/route")
+        let result = runSyncCommand(executableURL: routeURL, arguments: ["-n", "get", "default"], logSource: nil)
+        for line in result.output.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("gateway:") {
+                let ip = trimmed.replacingOccurrences(of: "gateway:", with: "").trimmingCharacters(in: .whitespaces)
+                if !ip.isEmpty {
+                    return ip
+                }
+            }
+        }
+        return nil
+    }
+
+    private func parseADBDeviceTargets(from output: String) -> [String] {
+        var targets: [String] = []
+        for line in output.components(separatedBy: .newlines) {
+            let parts = line.split(whereSeparator: { $0 == "\t" || $0 == " " })
+            if parts.count >= 2 && parts[1] == "device" {
+                targets.append(String(parts[0]))
+            }
+        }
+        return targets
+    }
+
+    private func runSyncCommand(
+        executableURL: URL,
+        arguments: [String],
+        logSource: String?
+    ) -> (exitCode: Int32, output: String) {
+        let process = Process()
+        process.executableURL = executableURL
+        process.arguments = arguments
+
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+
+        do {
+            try process.run()
+            let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+
+            let outText = String(data: outData, encoding: .utf8) ?? ""
+            let errText = String(data: errData, encoding: .utf8) ?? ""
+            let combined = [outText, errText].filter { !$0.isEmpty }.joined(separator: "\n")
+
+            if let source = logSource, !combined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                appendLog(source: source, message: combined, isError: process.terminationStatus != 0)
+            }
+            return (process.terminationStatus, combined)
+        } catch {
+            if let source = logSource {
+                appendLog(source: source, message: "Lỗi thực thi: \(error.localizedDescription)", isError: true)
+            }
+            return (-1, error.localizedDescription)
+        }
+    }
+
+    // MARK: - Smart ADB & scrcpy Console Router
+
+    func runConsoleCommand(
+        _ rawCommand: String,
+        selectedTarget: String?,
+        onOutput: @escaping (String, Bool) -> Void,
+        onComplete: @escaping (Int32) -> Void
+    ) -> Process? {
+        let trimmed = rawCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            onComplete(0)
+            return nil
+        }
+
+        let tokens = tokenizeConsoleCommand(trimmed)
+        guard !tokens.isEmpty else {
+            onComplete(0)
+            return nil
+        }
+
+        let isScrcpy = tokens[0].lowercased() == "scrcpy"
+        let executableURL: URL
+        var arguments: [String]
+        var environment = ProcessInfo.processInfo.environment
+
+        if isScrcpy {
+            guard let scrcpyURL = BinaryLocator.locateScrcpy().url else {
+                onOutput("Lỗi: Không tìm thấy binary scrcpy.", true)
+                onComplete(-1)
+                return nil
+            }
+            executableURL = scrcpyURL
+            arguments = Array(tokens.dropFirst())
+
+            if let adbPath = BinaryLocator.adbPath {
+                environment["ADB"] = adbPath
+            }
+            if let serverURL = BinaryLocator.locateScrcpyServer() {
+                environment["SCRCPY_SERVER_PATH"] = serverURL.path
+            }
+
+            let hasSerialFlag = arguments.contains("-s") ||
+                arguments.contains("--serial") ||
+                arguments.contains("-d") ||
+                arguments.contains("--select-usb") ||
+                arguments.contains("-e") ||
+                arguments.contains("--select-tcpip") ||
+                arguments.contains("--otg")
+            if !hasSerialFlag, let target = selectedTarget, !target.isEmpty {
+                arguments.insert(contentsOf: ["-s", target], at: 0)
+            }
+        } else {
+            guard let adbURL = BinaryLocator.locateADB().url else {
+                onOutput("Lỗi: Không tìm thấy binary adb.", true)
+                onComplete(-1)
+                return nil
+            }
+            executableURL = adbURL
+            arguments = tokens[0].lowercased() == "adb" ? Array(tokens.dropFirst()) : tokens
+
+            // Nếu lệnh shell có pipe '|' hoặc ';' thì gộp phần sau "shell" thành 1 chuỗi để Android sh xử lý
+            if let shellIndex = arguments.firstIndex(of: "shell"),
+               shellIndex + 1 < arguments.count {
+                let tailArgs = arguments[(shellIndex + 1)...]
+                let needsShellWrap = tailArgs.contains { $0.contains("|") || $0.contains(";") }
+                if needsShellWrap {
+                    let joinedShellCmd = tailArgs.joined(separator: " ")
+                    arguments = Array(arguments[0...shellIndex]) + [joinedShellCmd]
+                }
+            }
+
+            let globalADBCommands: Set<String> = [
+                "devices", "disconnect", "connect", "pair",
+                "kill-server", "start-server", "version", "help", "wait-for-device"
+            ]
+            let firstArg = arguments.first?.lowercased() ?? ""
+            let hasSerialFlag = arguments.contains("-s") || arguments.contains("-d") || arguments.contains("-e")
+            if !hasSerialFlag,
+               !globalADBCommands.contains(firstArg),
+               let target = selectedTarget,
+               !target.isEmpty {
+                arguments.insert(contentsOf: ["-s", target], at: 0)
+            }
+        }
+
+        let displayCmd = ([executableURL.lastPathComponent] + arguments).joined(separator: " ")
+        onOutput("$ \(displayCmd)", false)
+
+        let process = Process()
+        process.executableURL = executableURL
+        process.arguments = arguments
+        process.environment = environment
+
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+
+        stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            DispatchQueue.main.async {
+                onOutput(text, false)
+            }
+        }
+
+        stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+            DispatchQueue.main.async {
+                onOutput(text, true)
+            }
+        }
+
+        process.terminationHandler = { proc in
+            stdoutPipe.fileHandleForReading.readabilityHandler = nil
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+
+            let remOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+            let remErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+
+            DispatchQueue.main.async {
+                if let text = String(data: remOut, encoding: .utf8), !text.isEmpty {
+                    onOutput(text, false)
+                }
+                if let text = String(data: remErr, encoding: .utf8), !text.isEmpty {
+                    onOutput(text, true)
+                }
+                onComplete(proc.terminationStatus)
+            }
+        }
+
+        processQueue.async {
+            do {
+                try process.run()
+            } catch {
+                stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
+                DispatchQueue.main.async {
+                    onOutput("Không thể chạy lệnh: \(error.localizedDescription)", true)
+                    onComplete(-1)
+                }
+            }
+        }
+
+        return process
+    }
+
+    private func tokenizeConsoleCommand(_ command: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var inSingleQuote = false
+        var inDoubleQuote = false
+
+        for char in command {
+            if char == "'" && !inDoubleQuote {
+                inSingleQuote.toggle()
+            } else if char == "\"" && !inSingleQuote {
+                inDoubleQuote.toggle()
+            } else if char.isWhitespace && !inSingleQuote && !inDoubleQuote {
+                if !current.isEmpty {
+                    tokens.append(expandHomeTilde(current))
+                    current = ""
+                }
+            } else {
+                current.append(char)
+            }
+        }
+
+        if !current.isEmpty {
+            tokens.append(expandHomeTilde(current))
+        }
+
+        return tokens
+    }
+
+    private func expandHomeTilde(_ token: String) -> String {
+        if token == "~" {
+            return FileManager.default.homeDirectoryForCurrentUser.path
+        }
+        if token.hasPrefix("~/") {
+            let suffix = String(token.dropFirst(2))
+            return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(suffix).path
+        }
+        if let eqRange = token.range(of: "=~/") {
+            let prefix = String(token[..<eqRange.lowerBound])
+            let suffix = String(token[eqRange.upperBound...])
+            let expanded = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(suffix).path
+            return "\(prefix)=\(expanded)"
+        }
+        return token
     }
 }

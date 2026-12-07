@@ -10,6 +10,14 @@ struct BinaryResolution {
 }
 
 enum BinaryLocator {
+    static var adbPath: String? {
+        locateADB().url?.path
+    }
+
+    static var scrcpyPath: String? {
+        locateScrcpy().url?.path
+    }
+
     static func locateADB() -> BinaryResolution {
         locateExecutable(named: "adb")
     }
