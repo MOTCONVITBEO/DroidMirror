@@ -161,10 +161,8 @@ enum VirtualDisplaySize: String, CaseIterable, Identifiable {
 }
 
 struct VirtualDisplayOptions: Equatable {
-    var displaySize: VirtualDisplaySize = .landscape1280Fallback
+    var displaySize: VirtualDisplaySize = .landscape720
     var packageName: String = ""
-
-    static var landscape1280Fallback: VirtualDisplaySize { .landscape720 }
 }
 
 // MARK: - Unified Launch Config

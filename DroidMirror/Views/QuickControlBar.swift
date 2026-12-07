@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct QuickControlBar: View {
     let target: String
